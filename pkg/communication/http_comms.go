@@ -23,6 +23,7 @@ import (
 )
 
 type CommHandler struct {
+	metricsMu     sync.Mutex
 	Addr          net.IP   //string
 	addrList      []net.IP //[]string
 	RecvdPort     int
@@ -199,10 +200,21 @@ func (h *CommHandler) ServeHttp() error {
 // }
 
 func (h *CommHandler) MetricsHandler(w http.ResponseWriter, r *http.Request) {
+	// Overlapping renders multiply memory use, so allow only one
+	if !h.metricsMu.TryLock() {
+		http.Error(w, "scrape already in progress",
+			http.StatusServiceUnavailable)
+		return
+	}
+	defer h.metricsMu.Unlock()
+
 	//Take snapshot of the EpMap
 	epMap := h.Epc.TakeSnapshot()
 
 	for _, ep := range epMap {
+		if r.Context().Err() != nil {
+			return
+		}
 		// Only report if not dead
 		if ep.State == monitor.EPstateRunning {
 			labelMap := make(map[string]string)
