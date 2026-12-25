@@ -1,8 +1,9 @@
 package applications
 
 import (
-	"fmt"
+	"bufio"
 	"net/http"
+	"os"
 	"strconv"
 	"unsafe"
 
@@ -370,9 +371,13 @@ func (n *Nisd) GetDevPath() string {
 	return n.EPInfo.NiorqMgr[0].DevPath
 }
 
+var chunkMetrics = os.Getenv("LOOKOUT_CHUNK_METRICS") == "1"
+
 func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	r *http.Request) {
-	var out string
+	// Stream to the client; one large string costs quadratic copying
+	out := bufio.NewWriter(w)
+	defer out.Flush()
 	labels["NISD_UUID"] = n.GetUUID().String()
 	labels["TYPE"] = n.GetAppName()
 
@@ -385,35 +390,41 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 
 		// These can be unpopulated while the NISD is (re)starting
 		if len(n.EPInfo.NiorqMgr) > 0 {
-			out += ph.GenericPromDataParser(n.EPInfo.NiorqMgr[0],
-				labels)
+			out.WriteString(ph.GenericPromDataParser(n.EPInfo.NiorqMgr[0],
+				labels))
 		}
-		out += ph.GenericPromDataParser(n.EPInfo.NISDRootEntry[0],
-			labels)
+		out.WriteString(ph.GenericPromDataParser(n.EPInfo.NISDRootEntry[0],
+			labels))
 		if n.EPInfo.SysInfo != nil {
-			out += ph.GenericPromDataParser(*n.EPInfo.SysInfo, labels)
+			out.WriteString(ph.GenericPromDataParser(*n.EPInfo.SysInfo, labels))
 		}
 
-		// Iterate and parse each NISDChunk if populated
-		for _, chunk := range n.EPInfo.NISDChunk {
-			// load labels with NISD chunk data
+		// Per-chunk series are numerous, so they are opt-in
+		chunks := n.EPInfo.NISDChunk
+		if !chunkMetrics {
+			chunks = nil
+		}
+		for _, chunk := range chunks {
+			if r.Context().Err() != nil {
+				return
+			}
 			labels["VDEV_UUID"] = chunk.VdevUUID
 			labels["CHUNK_NUM"] =
 				strconv.FormatUint(chunk.Number, 10)
 
 			// Parse each nisd chunk info
-			out += ph.GenericPromDataParser(chunk, labels)
+			out.WriteString(ph.GenericPromDataParser(chunk, labels))
 
 			// Parse the nested per-chunk sub-objects. GenericPromDataParser
 			// only reflects one struct level at a time (see
 			// prometheusHandler.GenericPromDataParser), so each nested
 			// object needs its own explicit call, same as chunk itself.
-			out += ph.GenericPromDataParser(chunk.McibInfo, labels)
-			out += ph.GenericPromDataParser(chunk.MergeInfo, labels)
-			out += ph.GenericPromDataParser(chunk.DefragInfo, labels)
-			out += ph.GenericPromDataParser(chunk.ScrubInfo, labels)
-			out += ph.GenericPromDataParser(chunk.RollbackInfo, labels)
-			out += ph.GenericPromDataParser(chunk.EcInfo, labels)
+			out.WriteString(ph.GenericPromDataParser(chunk.McibInfo, labels))
+			out.WriteString(ph.GenericPromDataParser(chunk.MergeInfo, labels))
+			out.WriteString(ph.GenericPromDataParser(chunk.DefragInfo, labels))
+			out.WriteString(ph.GenericPromDataParser(chunk.ScrubInfo, labels))
+			out.WriteString(ph.GenericPromDataParser(chunk.RollbackInfo, labels))
+			out.WriteString(ph.GenericPromDataParser(chunk.EcInfo, labels))
 		}
 		//remove "VDEV_UUID" and "CHUNK_NUM" from labels
 		delete(labels, "VDEV_UUID")
@@ -423,25 +434,24 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 			// load labels with buffer set node data
 			labels["NAME"] = buffer.Name
 			// Parse each buffer set node info
-			out += ph.GenericPromDataParser(buffer, labels)
+			out.WriteString(ph.GenericPromDataParser(buffer, labels))
 		}
 
 		for _, task := range n.EPInfo.Tasks {
 			// load labels with buffer set node data
 			labels["NAME"] = task.Type
 			// Parse each buffer set node info
-			out += ph.GenericPromDataParser(task, labels)
+			out.WriteString(ph.GenericPromDataParser(task, labels))
 		}
 
 		for _, mbm := range n.EPInfo.MbMerge {
 			// load labels with buffer set node data
 			labels["NAME"] = mbm.Mode
 			// Parse each buffer set node info
-			out += ph.GenericPromDataParser(mbm, labels)
+			out.WriteString(ph.GenericPromDataParser(mbm, labels))
 		}
 
 	}
-	fmt.Fprintf(w, "%s", out)
 }
 
 func (n *Nisd) IsMonitoringEnabled() bool {
