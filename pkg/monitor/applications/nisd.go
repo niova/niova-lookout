@@ -3,6 +3,7 @@ package applications
 import (
 	"bufio"
 	"net/http"
+	"os"
 	"strconv"
 	"unsafe"
 
@@ -370,6 +371,8 @@ func (n *Nisd) GetDevPath() string {
 	return n.EPInfo.NiorqMgr[0].DevPath
 }
 
+var chunkMetrics = os.Getenv("LOOKOUT_CHUNK_METRICS") == "1"
+
 func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	r *http.Request) {
 	// Stream to the client; one large string costs quadratic copying
@@ -396,8 +399,12 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 			out.WriteString(ph.GenericPromDataParser(*n.EPInfo.SysInfo, labels))
 		}
 
-		// Iterate and parse each NISDChunk if populated
-		for _, chunk := range n.EPInfo.NISDChunk {
+		// Per-chunk series are numerous, so they are opt-in
+		chunks := n.EPInfo.NISDChunk
+		if !chunkMetrics {
+			chunks = nil
+		}
+		for _, chunk := range chunks {
 			if r.Context().Err() != nil {
 				return
 			}
