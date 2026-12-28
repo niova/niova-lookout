@@ -24,7 +24,6 @@ import (
 )
 
 type CommHandler struct {
-	metricsMu     sync.Mutex
 	Addr          net.IP   //string
 	addrList      []net.IP //[]string
 	RecvdPort     int
@@ -151,7 +150,11 @@ func (h *CommHandler) ServeHttp() error {
 
 				*h.RetPort = h.HttpPort
 				xlog.Info("Serving at: ", h.HttpPort)
-				http.Serve(l, mux)
+				// A client that does not read must not hold a handler
+				srv := http.Server{Handler: mux,
+					ReadHeaderTimeout: 10 * time.Second,
+					WriteTimeout:      60 * time.Second}
+				srv.Serve(l)
 			}()
 		}
 		break
@@ -202,14 +205,6 @@ func (h *CommHandler) ServeHttp() error {
 // }
 
 func (h *CommHandler) MetricsHandler(w http.ResponseWriter, r *http.Request) {
-	// Overlapping renders multiply memory use, so allow only one
-	if !h.metricsMu.TryLock() {
-		http.Error(w, "scrape already in progress",
-			http.StatusServiceUnavailable)
-		return
-	}
-	defer h.metricsMu.Unlock()
-
 	//Take snapshot of the EpMap
 	epMap := h.Epc.TakeSnapshot()
 
