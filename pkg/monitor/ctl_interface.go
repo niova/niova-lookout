@@ -171,7 +171,7 @@ func (c *epCommand) loadChunks() error {
 		c.ep.Log(xlog.ERROR, "chunk output, %d chunks are good: %v",
 			len(out.NISDChunk), err)
 	}
-	n.SetChunks(out.NISDChunk)
+	n.SetChunks(out.NISDChunk, err != nil)
 	// /v0 must show these chunks, and must not keep the previous ones in memory
 	c.ep.EPInfo = n.GetCtlIfOut()
 	return err

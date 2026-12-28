@@ -2,8 +2,10 @@ package applications
 
 import (
 	"bufio"
+	"bytes"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -37,7 +39,8 @@ type Nisd struct {
 	membership map[string]bool
 	fromGossip bool
 	address    string       // IP address of the NISD instance
-	mu         sync.RWMutex // guards EPInfo
+	mu         sync.RWMutex // guards EPInfo and summary
+	summary    ChunkSummary
 }
 
 // snapshot returns the last poll result. Nothing changes its slices later.
@@ -342,18 +345,29 @@ func (n *Nisd) GetAppDetectInfo(b bool) (string, EPcmdType) {
 // so it also shows that the NISD is alive.
 const nisdBaseSections = `^system_info$\|root_entry$\|^buffer_set\|^tasks$\|^chunk_defrag$`
 
+// NarrowChunkKeys selects the chunk keys that the summary and the live table
+// use. A ctl-interface command can have at most 256 bytes.
+const NarrowChunkKeys = `^number$\|^vdev\|^num-.*pblks$\|^vblks-[rw]\|^s3-sync\|^metablock\|^merge-info\|^defrag\|^scrub`
+
 // ChunkQuery returns the command for the chunk section.
 func (n *Nisd) ChunkQuery() (string, EPcmdType) {
-	return "GET /^nisd_chunks$/.*/.*", NISDChunkOp
+	keys := NarrowChunkKeys
+	if chunkMetrics != "" && chunkMetrics != "0" {
+		keys = ".*"
+	}
+	return "GET /^nisd_chunks$/" + keys + "/.*", NISDChunkOp
 }
 
 func (n *Nisd) NumChunks() int {
 	return len(n.snapshot().NISDChunk)
 }
 
-func (n *Nisd) SetChunks(chunks []NISDChunkInfo) {
+// SetChunks replaces the chunks. partial tells that some are missing.
+func (n *Nisd) SetChunks(chunks []NISDChunkInfo, partial bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.summary.Update(chunks)
+	n.summary.partial = partial
 	n.EPInfo.NISDChunk = chunks
 }
 
@@ -398,7 +412,29 @@ func (n *Nisd) GetDevPath() string {
 	return info.NiorqMgr[0].DevPath
 }
 
-var chunkMetrics = os.Getenv("LOOKOUT_CHUNK_METRICS") == "1"
+// LOOKOUT_CHUNK_METRICS selects the chunks that get their own series: 1 for
+// all, or a comma-separated list of VDEV UUIDs.
+var chunkMetrics = os.Getenv("LOOKOUT_CHUNK_METRICS")
+
+func selectChunks(chunks []NISDChunkInfo, want string) []NISDChunkInfo {
+	switch want {
+	case "", "0":
+		return nil
+	case "1":
+		return chunks
+	}
+	vdevs := map[string]bool{}
+	for _, v := range strings.Split(strings.ToLower(want), ",") {
+		vdevs[strings.TrimSpace(v)] = true
+	}
+	var out []NISDChunkInfo
+	for i := range chunks {
+		if vdevs[chunks[i].VdevUUID] {
+			out = append(out, chunks[i])
+		}
+	}
+	return out
+}
 
 func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	r *http.Request) {
@@ -422,10 +458,14 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 		out.WriteString(ph.GenericPromDataParser(*info.SysInfo, labels))
 	}
 
-	// Per-chunk series are numerous, so they are opt-in
-	if chunkMetrics {
-		writeChunkSeries(out, info.NISDChunk, ph.LabelString(labels))
-	}
+	base := ph.LabelString(labels)
+	// Do not hold the lock during a write to the client
+	var sum bytes.Buffer
+	n.mu.RLock()
+	n.summary.WriteProm(&sum, base)
+	n.mu.RUnlock()
+	out.Write(sum.Bytes())
+	writeChunkSeries(out, selectChunks(info.NISDChunk, chunkMetrics), base)
 
 	for _, buffer := range info.BufSetNodes {
 		labels["NAME"] = buffer.Name
