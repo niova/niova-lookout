@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,7 @@ type NcsiEP struct {
 	lsofGen      uint64                   `json:"-"`
 	watched      bool                     `json:"-"`
 	wid          int32                    `json:"-"` // watch descriptor id
+	chunksAt     time.Time                `json:"-"` // last chunk query
 }
 
 func (s Epstate) MarshalJSON() ([]byte, error) {
@@ -149,6 +151,45 @@ func (c *epCommand) loadOutfile() {
 	}
 	return
 }
+
+// loadChunks reads the chunk section. An error here does not affect the state
+// of the endpoint, because the base query shows that it is alive.
+func (c *epCommand) loadChunks() error {
+	n, ok := c.ep.App.(*applications.Nisd)
+	if !ok {
+		return syscall.EINVAL
+	}
+	f, err := os.Open(c.getOutFnam())
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	out, err := applications.DecodeCtlIfOut(bufio.NewReaderSize(f, 1<<16),
+		n.NumChunks())
+	if err != nil {
+		c.ep.Log(xlog.ERROR, "chunk output, %d chunks are good: %v",
+			len(out.NISDChunk), err)
+	}
+	n.SetChunks(out.NISDChunk)
+	// /v0 must show these chunks, and must not keep the previous ones in memory
+	c.ep.EPInfo = n.GetCtlIfOut()
+	return err
+}
+
+func (ep *NcsiEP) queryChunks() {
+	n, ok := ep.App.(*applications.Nisd)
+	if !ok || time.Since(ep.chunksAt) < chunkPollInterval {
+		return
+	}
+	ep.chunksAt = time.Now()
+	cmdStr, op := n.ChunkQuery()
+	cmd := epCommand{ep: ep, cmd: cmdStr, op: op}
+	cmd.submit()
+}
+
+// chunkPollInterval is the shortest time between two chunk queries.
+var chunkPollInterval, _ = time.ParseDuration(os.Getenv("LOOKOUT_CHUNK_SLEEP"))
 
 // Makes a 'unique' filename for the command and adds it to the map
 func (c *epCommand) prep() {
@@ -419,6 +460,9 @@ func (ep *NcsiEP) Complete(cmdUuid uuid.UUID, output *[]byte) error {
 		return syscall.ENOENT
 	}
 
+	if c.op == applications.NISDChunkOp {
+		return c.loadChunks()
+	}
 	c.loadOutfile()
 	if c.err != nil {
 		ep.Log(xlog.WARN, "c.loadOutfile(): %v", c.err)
@@ -447,12 +491,11 @@ func (ep *NcsiEP) Complete(cmdUuid uuid.UUID, output *[]byte) error {
 					ute.Value, ute.Type, ute.Offset)
 			} else {
 				xlog.Errorf("Other error: %s\n", err)
-				xlog.Errorf("Contents: %s\n",
-					string(c.getOutJSON()))
 			}
 			return err
 		}
 		ep.update(ctlifout)
+		ep.queryChunks()
 
 	case applications.CustomOp:
 		//Add here to break for custom command

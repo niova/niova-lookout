@@ -64,6 +64,7 @@ const (
 	NISDInfoOp    EPcmdType = 3
 	NCLIENTInfoOp EPcmdType = 4
 	CustomOp      EPcmdType = 5
+	NISDChunkOp   EPcmdType = 6
 )
 
 // CtlIfOut represents the control interface output for various application

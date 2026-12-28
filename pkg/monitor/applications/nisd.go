@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"unsafe"
 
 	"github.com/google/uuid"
@@ -36,7 +37,15 @@ type Nisd struct {
 	EPInfo     CtlIfOut
 	membership map[string]bool
 	fromGossip bool
-	address    string // IP address of the NISD instance
+	address    string       // IP address of the NISD instance
+	mu         sync.RWMutex // guards EPInfo
+}
+
+// snapshot returns the last poll result. Nothing changes its slices later.
+func (n *Nisd) snapshot() CtlIfOut {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.EPInfo
 }
 
 // SSDStats holds the backing NVMe device's Identify-Namespace capacity
@@ -300,21 +309,15 @@ func FillNisdCStruct(UUID string, ipaddr string, port int) []byte {
 	return returnData
 }
 
-func (n *Nisd) LoadNISDLabelMap(labelMap map[string]string) map[string]string {
-	//labelMap["STATUS"] = nisdRootEntry.Status
-	labelMap["ALT_NAME"] = n.EPInfo.NISDRootEntry[0].AltName
-
-	return labelMap
-}
-
 func (n *Nisd) LoadSystemInfo(labelMap map[string]string) map[string]string {
 
-	if n.EPInfo.SysInfo == nil {
+	info := n.snapshot()
+	if info.SysInfo == nil {
 		xlog.Warnf("NISD %s is not ready", n.GetUUID().String())
 		return nil
 	}
 
-	labelMap["NODE_NAME"] = n.EPInfo.SysInfo.UtsNodename
+	labelMap["NODE_NAME"] = info.SysInfo.UtsNodename
 
 	return labelMap
 }
@@ -333,21 +336,41 @@ func (n *Nisd) GetAppName() string {
 
 // TODO: Make a more refined version of this function
 func (n *Nisd) GetAppDetectInfo(b bool) (string, EPcmdType) {
-	return "GET /.*/.*/.*", NISDInfoOp
+	return "GET /" + nisdBaseSections + "/.*/.*", NISDInfoOp
+}
+
+// nisdBaseSections selects everything but the chunks. This output stays small,
+// so it also shows that the NISD is alive.
+const nisdBaseSections = `^system_info$\|root_entry$\|^buffer_set\|^tasks$\|^chunk_defrag$`
+
+// ChunkQuery returns the command for the chunk section.
+func (n *Nisd) ChunkQuery() (string, EPcmdType) {
+	return "GET /^nisd_chunks$/.*/.*", NISDChunkOp
+}
+
+func (n *Nisd) NumChunks() int {
+	return len(n.snapshot().NISDChunk)
+}
+
+func (n *Nisd) SetChunks(chunks []NISDChunkInfo) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.EPInfo.NISDChunk = chunks
 }
 
 func (n *Nisd) SetCtlIfOut(c CtlIfOut) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.EPInfo.NiorqMgr = c.NiorqMgr
 	n.EPInfo.NISDRootEntry = c.NISDRootEntry
 	n.EPInfo.SysInfo = c.SysInfo
-	n.EPInfo.NISDChunk = c.NISDChunk
 	n.EPInfo.BufSetNodes = c.BufSetNodes
 	n.EPInfo.MbMerge = c.MbMerge
 	n.EPInfo.Tasks = c.Tasks
 }
 
 func (n *Nisd) GetCtlIfOut() CtlIfOut {
-	return n.EPInfo
+	return n.snapshot()
 }
 
 func (n *Nisd) SetUUID(uuid uuid.UUID) {
@@ -359,101 +382,89 @@ func (n *Nisd) GetUUID() uuid.UUID {
 }
 
 func (n *Nisd) GetAltName() string {
-	if len(n.EPInfo.NISDRootEntry) == 0 {
+	info := n.snapshot()
+	if len(info.NISDRootEntry) == 0 {
 		return ""
 	}
-	return n.EPInfo.NISDRootEntry[0].AltName
+	return info.NISDRootEntry[0].AltName
 }
 
 // GetDevPath returns the backing block device path reported by the NISD's
 // ctl-interface, or "" if not yet known.
 func (n *Nisd) GetDevPath() string {
-	if len(n.EPInfo.NiorqMgr) == 0 {
+	info := n.snapshot()
+	if len(info.NiorqMgr) == 0 {
 		return ""
 	}
-	return n.EPInfo.NiorqMgr[0].DevPath
+	return info.NiorqMgr[0].DevPath
 }
 
 var chunkMetrics = os.Getenv("LOOKOUT_CHUNK_METRICS") == "1"
 
 func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	r *http.Request) {
+	info := n.snapshot()
+	if len(info.NISDRootEntry) == 0 {
+		return
+	}
 	// Stream to the client; one large string costs quadratic copying
-	out := bufio.NewWriter(w)
+	out := bufio.NewWriterSize(w, 1<<16)
 	defer out.Flush()
 	labels["NISD_UUID"] = n.GetUUID().String()
 	labels["TYPE"] = n.GetAppName()
+	labels["ALT_NAME"] = info.NISDRootEntry[0].AltName
 
-	// print out node info for debugging
-	xlog.Debugf("NISD UUID=%s ", n.GetUUID().String())
+	// These can be unpopulated while the NISD is (re)starting
+	if len(info.NiorqMgr) > 0 {
+		out.WriteString(ph.GenericPromDataParser(info.NiorqMgr[0], labels))
+	}
+	out.WriteString(ph.GenericPromDataParser(info.NISDRootEntry[0], labels))
+	if info.SysInfo != nil {
+		out.WriteString(ph.GenericPromDataParser(*info.SysInfo, labels))
+	}
 
-	// Load labels with NISD data if present
-	if condition := len(n.EPInfo.NISDRootEntry) == 0; !condition {
-		labels = n.LoadNISDLabelMap(labels)
-
-		// These can be unpopulated while the NISD is (re)starting
-		if len(n.EPInfo.NiorqMgr) > 0 {
-			out.WriteString(ph.GenericPromDataParser(n.EPInfo.NiorqMgr[0],
-				labels))
+	// Per-chunk series are numerous, so they are opt-in
+	chunks := info.NISDChunk
+	if !chunkMetrics {
+		chunks = nil
+	}
+	for _, chunk := range chunks {
+		if r.Context().Err() != nil {
+			return
 		}
-		out.WriteString(ph.GenericPromDataParser(n.EPInfo.NISDRootEntry[0],
-			labels))
-		if n.EPInfo.SysInfo != nil {
-			out.WriteString(ph.GenericPromDataParser(*n.EPInfo.SysInfo, labels))
-		}
+		labels["VDEV_UUID"] = chunk.VdevUUID
+		labels["CHUNK_NUM"] =
+			strconv.FormatUint(chunk.Number, 10)
 
-		// Per-chunk series are numerous, so they are opt-in
-		chunks := n.EPInfo.NISDChunk
-		if !chunkMetrics {
-			chunks = nil
-		}
-		for _, chunk := range chunks {
-			if r.Context().Err() != nil {
-				return
-			}
-			labels["VDEV_UUID"] = chunk.VdevUUID
-			labels["CHUNK_NUM"] =
-				strconv.FormatUint(chunk.Number, 10)
+		// Parse each nisd chunk info
+		out.WriteString(ph.GenericPromDataParser(chunk, labels))
 
-			// Parse each nisd chunk info
-			out.WriteString(ph.GenericPromDataParser(chunk, labels))
+		// Parse the nested per-chunk sub-objects. GenericPromDataParser
+		// only reflects one struct level at a time (see
+		// prometheusHandler.GenericPromDataParser), so each nested
+		// object needs its own explicit call, same as chunk itself.
+		out.WriteString(ph.GenericPromDataParser(chunk.McibInfo, labels))
+		out.WriteString(ph.GenericPromDataParser(chunk.MergeInfo, labels))
+		out.WriteString(ph.GenericPromDataParser(chunk.DefragInfo, labels))
+		out.WriteString(ph.GenericPromDataParser(chunk.ScrubInfo, labels))
+		out.WriteString(ph.GenericPromDataParser(chunk.RollbackInfo, labels))
+		out.WriteString(ph.GenericPromDataParser(chunk.EcInfo, labels))
+	}
+	//remove "VDEV_UUID" and "CHUNK_NUM" from labels
+	delete(labels, "VDEV_UUID")
+	delete(labels, "CHUNK_NUM")
 
-			// Parse the nested per-chunk sub-objects. GenericPromDataParser
-			// only reflects one struct level at a time (see
-			// prometheusHandler.GenericPromDataParser), so each nested
-			// object needs its own explicit call, same as chunk itself.
-			out.WriteString(ph.GenericPromDataParser(chunk.McibInfo, labels))
-			out.WriteString(ph.GenericPromDataParser(chunk.MergeInfo, labels))
-			out.WriteString(ph.GenericPromDataParser(chunk.DefragInfo, labels))
-			out.WriteString(ph.GenericPromDataParser(chunk.ScrubInfo, labels))
-			out.WriteString(ph.GenericPromDataParser(chunk.RollbackInfo, labels))
-			out.WriteString(ph.GenericPromDataParser(chunk.EcInfo, labels))
-		}
-		//remove "VDEV_UUID" and "CHUNK_NUM" from labels
-		delete(labels, "VDEV_UUID")
-		delete(labels, "CHUNK_NUM")
-		// iterate and parse each buffer set node
-		for _, buffer := range n.EPInfo.BufSetNodes {
-			// load labels with buffer set node data
-			labels["NAME"] = buffer.Name
-			// Parse each buffer set node info
-			out.WriteString(ph.GenericPromDataParser(buffer, labels))
-		}
-
-		for _, task := range n.EPInfo.Tasks {
-			// load labels with buffer set node data
-			labels["NAME"] = task.Type
-			// Parse each buffer set node info
-			out.WriteString(ph.GenericPromDataParser(task, labels))
-		}
-
-		for _, mbm := range n.EPInfo.MbMerge {
-			// load labels with buffer set node data
-			labels["NAME"] = mbm.Mode
-			// Parse each buffer set node info
-			out.WriteString(ph.GenericPromDataParser(mbm, labels))
-		}
-
+	for _, buffer := range info.BufSetNodes {
+		labels["NAME"] = buffer.Name
+		out.WriteString(ph.GenericPromDataParser(buffer, labels))
+	}
+	for _, task := range info.Tasks {
+		labels["NAME"] = task.Type
+		out.WriteString(ph.GenericPromDataParser(task, labels))
+	}
+	for _, mbm := range info.MbMerge {
+		labels["NAME"] = mbm.Mode
+		out.WriteString(ph.GenericPromDataParser(mbm, labels))
 	}
 }
 
