@@ -55,11 +55,20 @@ This builds the binary to `./niova-lookout` using the Go source in `cmd/lookout`
 | `-lu`         | Lookout UUID                                                                |
 | `-log`        | Log level (`panic`, `fatal`, `error`, `warn`, `info`, `debug`, `trace`)     |
 
+### Environment
+
+| Variable                | Description                                                                         |
+|-------------------------|-------------------------------------------------------------------------------------|
+| `LOOKOUT_SLEEP`         | Time between two polls (default `20s`)                                              |
+| `LOOKOUT_CHUNK_SLEEP`   | Shortest time between two chunk queries (default: each poll)                        |
+| `LOOKOUT_CHUNK_METRICS` | Chunks with their own series: `1` for all, or a list of VDEV UUIDs (default: none)  |
+
 ## 🌐 HTTP Endpoints
 
 | Endpoint         | Description                                                                      |
 |------------------|----------------------------------------------------------------------------------|
 | `/metrics`       | Prometheus-formatted metrics from all active endpoints                           |
+| `/chunks`        | JSON table of the top chunks now: `?nisd=&vdev=&sort=s3_lag&limit=50`            |
 | `/lookouts`      | JSON list of peer monitoring nodes known via Serf                                |
 | `/v0/`           | Root-level metadata of monitored apps                                            |
 | `/v0/<uuid>`     | Metadata for a specific app monitored by UUID                                    |
