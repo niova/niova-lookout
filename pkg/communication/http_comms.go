@@ -18,6 +18,7 @@ import (
 	sd "github.com/00pauln00/niova-pumicedb/go/pkg/utils/servicediscovery"
 
 	"github.com/00pauln00/niova-lookout/pkg/monitor"
+	"github.com/00pauln00/niova-lookout/pkg/monitor/applications"
 	ph "github.com/00pauln00/niova-lookout/pkg/prometheusHandler"
 	"github.com/00pauln00/niova-lookout/pkg/xlog"
 )
@@ -132,6 +133,7 @@ func (h *CommHandler) ServeHttp() error {
 	//TODO: fix lookouts to report status of other lookouts.
 	mux.HandleFunc("/lookouts", h.LookoutsHandler)
 	mux.HandleFunc("/metrics", h.MetricsHandler)
+	mux.HandleFunc("/chunks", h.ChunksHandler)
 
 	for i := len(h.PortRange) - 1; i >= 0; i-- {
 		l, err := net.Listen("tcp", ":"+strconv.Itoa(h.HttpPort))
@@ -239,6 +241,33 @@ func (h *CommHandler) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprint(w, ph.GenericPromDataParser(entry.Stats, labels))
 	}
+}
+
+// ChunksHandler serves the current values of the top chunks as JSON:
+// /chunks?nisd=<uuid>&vdev=<uuid>&sort=s3_lag&limit=50
+func (h *CommHandler) ChunksHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	by, limit := q.Get("sort"), 50
+	if by == "" {
+		by = "s3_lag"
+	}
+	if s := q.Get("limit"); s != "" {
+		limit, _ = strconv.Atoi(s)
+	}
+	if applications.ChunkSorts[by] == nil || limit < 1 || limit > 1000 {
+		http.Error(w, "bad sort or limit (1-1000)", http.StatusBadRequest)
+		return
+	}
+	rows := []applications.ChunkRow{}
+	for id, ep := range h.Epc.TakeSnapshot() {
+		n, ok := ep.App.(*applications.Nisd)
+		if ok && (q.Get("nisd") == "" || q.Get("nisd") == id.String()) {
+			rows = append(rows, n.Chunks(q.Get("vdev"))...)
+		}
+	}
+	applications.SortRows(rows, by)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(rows[:min(limit, len(rows))])
 }
 
 func (h *CommHandler) LookoutsHandler(w http.ResponseWriter, r *http.Request) {
