@@ -97,6 +97,11 @@ func makePromGauge(metric string, label string, value string) string {
 	return entry + "\n"
 }
 
+// LabelString formats labels in the order that GenericPromDataParser uses.
+func LabelString(label map[string]string) string {
+	return makeLabelString(label)
+}
+
 func makeLabelString(label map[string]string) string {
 	var output []string
 	for key, value := range label {

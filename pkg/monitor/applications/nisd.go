@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"net/http"
 	"os"
-	"strconv"
 	"sync"
 	"unsafe"
 
@@ -424,35 +423,9 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	}
 
 	// Per-chunk series are numerous, so they are opt-in
-	chunks := info.NISDChunk
-	if !chunkMetrics {
-		chunks = nil
+	if chunkMetrics {
+		writeChunkSeries(out, info.NISDChunk, ph.LabelString(labels))
 	}
-	for _, chunk := range chunks {
-		if r.Context().Err() != nil {
-			return
-		}
-		labels["VDEV_UUID"] = chunk.VdevUUID
-		labels["CHUNK_NUM"] =
-			strconv.FormatUint(chunk.Number, 10)
-
-		// Parse each nisd chunk info
-		out.WriteString(ph.GenericPromDataParser(chunk, labels))
-
-		// Parse the nested per-chunk sub-objects. GenericPromDataParser
-		// only reflects one struct level at a time (see
-		// prometheusHandler.GenericPromDataParser), so each nested
-		// object needs its own explicit call, same as chunk itself.
-		out.WriteString(ph.GenericPromDataParser(chunk.McibInfo, labels))
-		out.WriteString(ph.GenericPromDataParser(chunk.MergeInfo, labels))
-		out.WriteString(ph.GenericPromDataParser(chunk.DefragInfo, labels))
-		out.WriteString(ph.GenericPromDataParser(chunk.ScrubInfo, labels))
-		out.WriteString(ph.GenericPromDataParser(chunk.RollbackInfo, labels))
-		out.WriteString(ph.GenericPromDataParser(chunk.EcInfo, labels))
-	}
-	//remove "VDEV_UUID" and "CHUNK_NUM" from labels
-	delete(labels, "VDEV_UUID")
-	delete(labels, "CHUNK_NUM")
 
 	for _, buffer := range info.BufSetNodes {
 		labels["NAME"] = buffer.Name
