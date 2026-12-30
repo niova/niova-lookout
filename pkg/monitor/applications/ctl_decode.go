@@ -48,11 +48,9 @@ func DecodeCtlIfOut(r io.Reader, chunkHint int) (CtlIfOut, error) {
 				return out, fmt.Errorf("chunk %d: %w",
 					len(out.NISDChunk), err)
 			}
-			for _, s := range []*string{&c.VdevUUID, &c.Type, &c.S3SyncState,
-				&c.StashPblkStates, &c.MergeInfo.ShallowStatus,
-				&c.MergeInfo.FullStatus, &c.DefragInfo.Status,
-				&c.ScrubInfo.Status, &c.ScrubInfo.LastScrub,
-				&c.RollbackInfo.LastRbDate, &c.RollbackInfo.LastRbStatus} {
+			for _, s := range []*string{&c.VdevUUID, &c.S3SyncState,
+				&c.MergeInfo.ShallowStatus, &c.MergeInfo.FullStatus,
+				&c.DefragInfo.Status} {
 				share(seen, s)
 			}
 			out.NISDChunk = append(out.NISDChunk, c)

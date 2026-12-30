@@ -18,6 +18,7 @@ import (
 	sd "github.com/00pauln00/niova-pumicedb/go/pkg/utils/servicediscovery"
 
 	"github.com/00pauln00/niova-lookout/pkg/monitor"
+	"github.com/00pauln00/niova-lookout/pkg/monitor/applications"
 	ph "github.com/00pauln00/niova-lookout/pkg/prometheusHandler"
 	"github.com/00pauln00/niova-lookout/pkg/xlog"
 )
@@ -131,6 +132,7 @@ func (h *CommHandler) ServeHttp() error {
 	//TODO: fix lookouts to report status of other lookouts.
 	mux.HandleFunc("/lookouts", h.LookoutsHandler)
 	mux.HandleFunc("/metrics", h.MetricsHandler)
+	mux.HandleFunc("/metrics/chunks", h.ChunkMetricsHandler)
 
 	for i := len(h.PortRange) - 1; i >= 0; i-- {
 		l, err := net.Listen("tcp", ":"+strconv.Itoa(h.HttpPort))
@@ -233,6 +235,25 @@ func (h *CommHandler) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 			"NISD_UUID": strings.Join(entry.NisdUUIDs, ","),
 		}
 		fmt.Fprint(w, ph.GenericPromDataParser(entry.Stats, labels))
+	}
+}
+
+// ChunkMetricsHandler serves the metrics of single chunks. They are apart from
+// /metrics because they are many, so Prometheus can scrape them less often.
+func (h *CommHandler) ChunkMetricsHandler(w http.ResponseWriter,
+	r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	for _, ep := range h.Epc.TakeSnapshot() {
+		if r.Context().Err() != nil {
+			return
+		}
+		n, ok := ep.App.(*applications.Nisd)
+		if !ok || ep.State != monitor.EPstateRunning {
+			continue
+		}
+		if labels := n.LoadSystemInfo(map[string]string{}); len(labels) > 0 {
+			n.WriteChunks(labels, w, r)
+		}
 	}
 }
 
