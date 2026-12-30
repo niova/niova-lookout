@@ -1,6 +1,7 @@
 package applications
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,5 +45,16 @@ func TestParseStreams(t *testing.T) {
 		if !strings.Contains(w.Body.String(), `CHUNK_NUM="`+num+`"`) {
 			t.Errorf("chunk %s is missing", num)
 		}
+	}
+}
+
+func TestParseStopsWhenClientLeaves(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	testNisd(200).Parse(map[string]string{}, w,
+		httptest.NewRequest(http.MethodGet, "/metrics", nil).WithContext(ctx))
+	if strings.Contains(w.Body.String(), "CHUNK_NUM") {
+		t.Fatal("chunks are written after the client left")
 	}
 }

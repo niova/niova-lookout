@@ -148,7 +148,11 @@ func (h *CommHandler) ServeHttp() error {
 
 				*h.RetPort = h.HttpPort
 				xlog.Info("Serving at: ", h.HttpPort)
-				http.Serve(l, mux)
+				// A client that does not read must not hold a handler
+				srv := http.Server{Handler: mux,
+					ReadHeaderTimeout: 10 * time.Second,
+					WriteTimeout:      60 * time.Second}
+				srv.Serve(l)
 			}()
 		}
 		break
@@ -203,6 +207,9 @@ func (h *CommHandler) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 	epMap := h.Epc.TakeSnapshot()
 
 	for _, ep := range epMap {
+		if r.Context().Err() != nil {
+			return
+		}
 		// Only report if not dead
 		if ep.State == monitor.EPstateRunning {
 			labelMap := make(map[string]string)

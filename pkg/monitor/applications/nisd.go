@@ -398,6 +398,9 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 
 		// Iterate and parse each NISDChunk if populated
 		for _, chunk := range n.EPInfo.NISDChunk {
+			if r.Context().Err() != nil {
+				return // the client is gone
+			}
 			// load labels with NISD chunk data
 			labels["VDEV_UUID"] = chunk.VdevUUID
 			labels["CHUNK_NUM"] =
