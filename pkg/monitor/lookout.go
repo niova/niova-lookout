@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
+	"github.com/00pauln00/niova-lookout/pkg/monitor/applications"
 	"github.com/00pauln00/niova-lookout/pkg/xlog"
 )
 
@@ -146,6 +147,7 @@ func (h *LookoutHandler) monitor() error {
 	}
 
 	xlog.Info("Lookout monitor sleep time: ", sleepTime)
+	xlog.Info("Lookout chunk query interval: ", applications.ChunkInterval)
 
 	for h.state != SHUTDOWN {
 		h.Epc.CleanEPs()

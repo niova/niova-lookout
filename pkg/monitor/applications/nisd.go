@@ -3,7 +3,10 @@ package applications
 import (
 	"bufio"
 	"net/http"
+	"os"
 	"strconv"
+	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/google/uuid"
@@ -35,7 +38,15 @@ type Nisd struct {
 	EPInfo     CtlIfOut
 	membership map[string]bool
 	fromGossip bool
-	address    string // IP address of the NISD instance
+	address    string       // IP address of the NISD instance
+	mu         sync.RWMutex // guards EPInfo
+}
+
+// snapshot returns the last poll result. Nothing changes its slices later.
+func (n *Nisd) snapshot() CtlIfOut {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.EPInfo
 }
 
 // SSDStats holds the backing NVMe device's Identify-Namespace capacity
@@ -296,21 +307,15 @@ func FillNisdCStruct(UUID string, ipaddr string, port int) []byte {
 	return returnData
 }
 
-func (n *Nisd) LoadNISDLabelMap(labelMap map[string]string) map[string]string {
-	//labelMap["STATUS"] = nisdRootEntry.Status
-	labelMap["ALT_NAME"] = n.EPInfo.NISDRootEntry[0].AltName
-
-	return labelMap
-}
-
 func (n *Nisd) LoadSystemInfo(labelMap map[string]string) map[string]string {
 
-	if n.EPInfo.SysInfo == nil {
+	info := n.snapshot()
+	if info.SysInfo == nil {
 		xlog.Warnf("NISD %s is not ready", n.GetUUID().String())
 		return nil
 	}
 
-	labelMap["NODE_NAME"] = n.EPInfo.SysInfo.UtsNodename
+	labelMap["NODE_NAME"] = info.SysInfo.UtsNodename
 
 	return labelMap
 }
@@ -329,21 +334,47 @@ func (n *Nisd) GetAppName() string {
 
 // TODO: Make a more refined version of this function
 func (n *Nisd) GetAppDetectInfo(b bool) (string, EPcmdType) {
-	return "GET /.*/.*/.*", NISDInfoOp
+	return "GET /" + nisdBaseSections + "/.*/.*", NISDInfoOp
+}
+
+// nisdBaseSections selects everything but the chunks. This output stays small,
+// so it also shows that the NISD is alive.
+const nisdBaseSections = `^system_info$\|root_entry$\|^buffer_set\|^tasks$\|^chunk_defrag$`
+
+// ChunkInterval is the time between two chunk queries.
+var ChunkInterval = parseInterval(os.Getenv("LOOKOUT_CHUNK_SLEEP"), time.Minute)
+
+func parseInterval(s string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
+		return d
+	}
+	return def
+}
+
+// ChunkQuery returns the command for the chunk section.
+func (n *Nisd) ChunkQuery() (string, EPcmdType) {
+	return "GET /^nisd_chunks$/.*/.*", NISDChunkOp
+}
+
+func (n *Nisd) SetChunks(chunks []NISDChunkInfo) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.EPInfo.NISDChunk = chunks
 }
 
 func (n *Nisd) SetCtlIfOut(c CtlIfOut) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.EPInfo.NiorqMgr = c.NiorqMgr
 	n.EPInfo.NISDRootEntry = c.NISDRootEntry
 	n.EPInfo.SysInfo = c.SysInfo
-	n.EPInfo.NISDChunk = c.NISDChunk
 	n.EPInfo.BufSetNodes = c.BufSetNodes
 	n.EPInfo.MbMerge = c.MbMerge
 	n.EPInfo.Tasks = c.Tasks
 }
 
 func (n *Nisd) GetCtlIfOut() CtlIfOut {
-	return n.EPInfo
+	return n.snapshot()
 }
 
 func (n *Nisd) SetUUID(uuid uuid.UUID) {
@@ -355,23 +386,26 @@ func (n *Nisd) GetUUID() uuid.UUID {
 }
 
 func (n *Nisd) GetAltName() string {
-	if len(n.EPInfo.NISDRootEntry) == 0 {
+	info := n.snapshot()
+	if len(info.NISDRootEntry) == 0 {
 		return ""
 	}
-	return n.EPInfo.NISDRootEntry[0].AltName
+	return info.NISDRootEntry[0].AltName
 }
 
 // GetDevPath returns the backing block device path reported by the NISD's
 // ctl-interface, or "" if not yet known.
 func (n *Nisd) GetDevPath() string {
-	if len(n.EPInfo.NiorqMgr) == 0 {
+	info := n.snapshot()
+	if len(info.NiorqMgr) == 0 {
 		return ""
 	}
-	return n.EPInfo.NiorqMgr[0].DevPath
+	return info.NiorqMgr[0].DevPath
 }
 
 func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	r *http.Request) {
+	info := n.snapshot()
 	// One string for all chunks is copied again for each chunk
 	out := bufio.NewWriterSize(w, 1<<16)
 	defer out.Flush()
@@ -382,22 +416,22 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 	xlog.Debugf("NISD UUID=%s ", n.GetUUID().String())
 
 	// Load labels with NISD data if present
-	if condition := len(n.EPInfo.NISDRootEntry) == 0; !condition {
-		labels = n.LoadNISDLabelMap(labels)
+	if condition := len(info.NISDRootEntry) == 0; !condition {
+		labels["ALT_NAME"] = info.NISDRootEntry[0].AltName
 
 		// These can be unpopulated while the NISD is (re)starting
-		if len(n.EPInfo.NiorqMgr) > 0 {
-			out.WriteString(ph.GenericPromDataParser(n.EPInfo.NiorqMgr[0],
+		if len(info.NiorqMgr) > 0 {
+			out.WriteString(ph.GenericPromDataParser(info.NiorqMgr[0],
 				labels))
 		}
-		out.WriteString(ph.GenericPromDataParser(n.EPInfo.NISDRootEntry[0],
+		out.WriteString(ph.GenericPromDataParser(info.NISDRootEntry[0],
 			labels))
-		if n.EPInfo.SysInfo != nil {
-			out.WriteString(ph.GenericPromDataParser(*n.EPInfo.SysInfo, labels))
+		if info.SysInfo != nil {
+			out.WriteString(ph.GenericPromDataParser(*info.SysInfo, labels))
 		}
 
 		// Iterate and parse each NISDChunk if populated
-		for _, chunk := range n.EPInfo.NISDChunk {
+		for _, chunk := range info.NISDChunk {
 			if r.Context().Err() != nil {
 				return // the client is gone
 			}
@@ -424,21 +458,21 @@ func (n *Nisd) Parse(labels map[string]string, w http.ResponseWriter,
 		delete(labels, "VDEV_UUID")
 		delete(labels, "CHUNK_NUM")
 		// iterate and parse each buffer set node
-		for _, buffer := range n.EPInfo.BufSetNodes {
+		for _, buffer := range info.BufSetNodes {
 			// load labels with buffer set node data
 			labels["NAME"] = buffer.Name
 			// Parse each buffer set node info
 			out.WriteString(ph.GenericPromDataParser(buffer, labels))
 		}
 
-		for _, task := range n.EPInfo.Tasks {
+		for _, task := range info.Tasks {
 			// load labels with buffer set node data
 			labels["NAME"] = task.Type
 			// Parse each buffer set node info
 			out.WriteString(ph.GenericPromDataParser(task, labels))
 		}
 
-		for _, mbm := range n.EPInfo.MbMerge {
+		for _, mbm := range info.MbMerge {
 			// load labels with buffer set node data
 			labels["NAME"] = mbm.Mode
 			// Parse each buffer set node info

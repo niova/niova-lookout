@@ -81,6 +81,7 @@ type NcsiEP struct {
 	lsofGen      uint64                   `json:"-"`
 	watched      bool                     `json:"-"`
 	wid          int32                    `json:"-"` // watch descriptor id
+	chunksAt     time.Time                `json:"-"` // last chunk query
 }
 
 func (s Epstate) MarshalJSON() ([]byte, error) {
@@ -143,7 +144,7 @@ func (c *epCommand) loadOutfile() {
 
 	switch c.op {
 	case applications.SystemInfoOp, applications.NCLIENTInfoOp,
-		applications.NISDInfoOp:
+		applications.NISDInfoOp, applications.NISDChunkOp:
 		return // Complete() decodes these from the file
 	}
 
@@ -168,6 +169,46 @@ func (c *epCommand) decodeOutfile() (applications.CtlIfOut, error) {
 		len(c.ep.EPInfo.NISDChunk))
 }
 
+// loadChunks reads the chunk section. An error here does not affect the state
+// of the endpoint, because the base query shows that it is alive.
+func (c *epCommand) loadChunks() error {
+	n, ok := c.ep.App.(*applications.Nisd)
+	if !ok {
+		return syscall.EINVAL
+	}
+	if c.loadOutfile(); c.err != nil {
+		return c.err
+	}
+	out, err := c.decodeOutfile()
+	if err != nil {
+		c.ep.Log(xlog.ERROR, "chunk output, %d chunks are good: %v",
+			len(out.NISDChunk), err)
+	}
+	n.SetChunks(out.NISDChunk)
+	// /v0 must show these chunks, and must not keep the previous ones in memory
+	c.ep.EPInfo = n.GetCtlIfOut()
+	return err
+}
+
+// chunksDue tells if now is in a later interval than the last chunk query. The
+// time since that query would be a little short after an early poll, and the
+// next query would then be a whole poll late.
+func chunksDue(last, now time.Time, interval time.Duration) bool {
+	return !now.Truncate(interval).Equal(last.Truncate(interval))
+}
+
+func (ep *NcsiEP) queryChunks() {
+	n, ok := ep.App.(*applications.Nisd)
+	now := time.Now()
+	if !ok || !chunksDue(ep.chunksAt, now, applications.ChunkInterval) {
+		return
+	}
+	ep.chunksAt = now
+	cmdStr, op := n.ChunkQuery()
+	cmd := epCommand{ep: ep, cmd: cmdStr, op: op}
+	cmd.submit()
+}
+
 // Makes a 'unique' filename for the command and adds it to the map
 func (c *epCommand) prep() {
 	c.id = uuid.New()
@@ -187,7 +228,7 @@ func (c *epCommand) write() {
 }
 
 func (c *epCommand) submit() {
-	if err := c.ep.mayQueueCmd(); err == false {
+	if err := c.ep.mayQueueCmd(c.op); err == false {
 		c.ep.Log(xlog.INFO, "mayQueueCmd(): too many pending cmds")
 		return
 	}
@@ -336,8 +377,17 @@ func (ep *NcsiEP) LastSeenIsStale() bool {
 	return false
 }
 
-func (ep *NcsiEP) mayQueueCmd() bool {
-	qok := len(ep.pendingCmds) == 0
+// mayQueueCmd allows one pending command of each op. A slow or lost chunk query
+// thus does not stop the base query, which shows that the endpoint is alive.
+func (ep *NcsiEP) mayQueueCmd(op applications.EPcmdType) bool {
+	qok := true
+	ep.Mutex.Lock()
+	for _, c := range ep.pendingCmds {
+		if c.op == op {
+			qok = false
+		}
+	}
+	ep.Mutex.Unlock()
 
 	ep.Log(xlog.DEBUG, "mayQueue=%v", qok)
 
@@ -437,6 +487,9 @@ func (ep *NcsiEP) Complete(cmdUuid uuid.UUID, output *[]byte) error {
 		return syscall.ENOENT
 	}
 
+	if c.op == applications.NISDChunkOp {
+		return c.loadChunks()
+	}
 	c.loadOutfile()
 	if c.err != nil {
 		ep.Log(xlog.WARN, "c.loadOutfile(): %v", c.err)
@@ -469,6 +522,7 @@ func (ep *NcsiEP) Complete(cmdUuid uuid.UUID, output *[]byte) error {
 			return err
 		}
 		ep.update(ctlifout)
+		ep.queryChunks()
 
 	case applications.CustomOp:
 		//Add here to break for custom command
