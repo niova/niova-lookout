@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/ioutil"
 	"os"
 	"strings"
@@ -25,7 +26,7 @@ import "C"
 
 const (
 	maxPendingCmdsEP  = 32
-	maxOutFileSize    = 4 * 1024 * 1024
+	maxOutFileSize    = 64 * 1024 * 1024
 	outFileTimeoutSec = 2
 	outFilePollMsec   = 1
 	EPtimeoutSec      = 60.0
@@ -127,7 +128,8 @@ func (c *epCommand) checkOutFile() error {
 	}
 
 	if tmp_stb.Size > maxOutFileSize {
-		return syscall.E2BIG
+		return fmt.Errorf("output file is %d bytes, limit %d: %w",
+			tmp_stb.Size, maxOutFileSize, syscall.E2BIG)
 	}
 
 	return nil
