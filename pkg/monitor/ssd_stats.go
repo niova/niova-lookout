@@ -99,8 +99,9 @@ func (h *LookoutHandler) pollSSDStats() {
 		}
 		devPath = baseDevPath(devPath)
 
-		if devNodes[devPath] == "" && nisd.EPInfo.SysInfo != nil {
-			devNodes[devPath] = nisd.EPInfo.SysInfo.UtsNodename
+		sys := nisd.GetCtlIfOut().SysInfo
+		if devNodes[devPath] == "" && sys != nil {
+			devNodes[devPath] = sys.UtsNodename
 		}
 		devNisds[devPath] = append(devNisds[devPath], nisd.GetUUID().String())
 	}
