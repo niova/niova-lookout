@@ -107,6 +107,9 @@ type NISDRoot struct {
 	MetablockSectorsWritten  uint64    `json:"metablock-sectors-written" type:"counter" metric:"nisd_metablock_sectors_written"`
 	MetablockCacheHits       uint64    `json:"metablock-cache-hits" type:"counter" metric:"nisd_metablock_cache_hits"`
 	MetablockCacheMisses     uint64    `json:"metablock-cache-misses" type:"counter" metric:"nisd_metablock_cache_misses"`
+	MimResident              uint64    `json:"mim-resident" type:"counter" metric:"nisd_mim_resident"`
+	MimFetched               uint64    `json:"mim-fetched" type:"counter" metric:"nisd_mim_fetched"`
+	MimFetchWasted           uint64    `json:"mim-fetch-wasted" type:"counter" metric:"nisd_mim_fetch_wasted"`
 	ChunkMergeQLen           uint64    `json:"chunk-mergeq-len" type:"gauge" metric:"nisd_chunk_mergeq_len"`
 	NumReservedPblks         uint64    `json:"num-reserved-pblks" type:"counter" metric:"nisd_num_reserved_pblks"`
 	NumReservedPblksUsed     uint64    `json:"num-reserved-pblks-used" type:"counter" metric:"nisd_num_reserved_pblks_used"`
@@ -181,9 +184,6 @@ type McibInfo struct {
 	WriteCacheWaiters    uint64 `json:"write-cache-waiters" type:"gauge" metric:"nisd_chunk_mwc_waiters"`
 	WriteCacheMaxWaiters uint64 `json:"write-cache-max-waiters" type:"gauge" metric:"nisd_chunk_mwc_max_waiters"`
 	WriteCacheInserts    uint64 `json:"write-cache-inserts" type:"counter" metric:"nisd_chunk_mwc_insert"`
-	MimResident          uint64 `json:"mim-resident" type:"counter" metric:"nisd_chunk_mim_resident"`
-	MimFetched           uint64 `json:"mim-fetched" type:"counter" metric:"nisd_chunk_mim_fetched"`
-	MimFetchWasted       uint64 `json:"mim-fetch-wasted" type:"counter" metric:"nisd_chunk_mim_fetch_wasted"`
 }
 
 // MergeInfo mirrors NISD's "merge-info" object -- replaces the old flat
