@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io/ioutil"
@@ -138,6 +139,12 @@ func (c *epCommand) loadOutfile() {
 		return
 	}
 
+	switch c.op {
+	case applications.SystemInfoOp, applications.NCLIENTInfoOp,
+		applications.NISDInfoOp:
+		return // Complete() decodes these from the file
+	}
+
 	// Try to read the file
 	c.outJSON, c.err = ioutil.ReadFile(c.getOutFnam())
 	if c.err != nil {
@@ -145,6 +152,18 @@ func (c *epCommand) loadOutfile() {
 			c.err, c.getOutFnam())
 	}
 	return
+}
+
+// decodeOutfile reads the output of a query without holding the whole file.
+func (c *epCommand) decodeOutfile() (applications.CtlIfOut, error) {
+	f, err := os.Open(c.getOutFnam())
+	if err != nil {
+		return applications.CtlIfOut{}, err
+	}
+	defer f.Close()
+	// Most polls have as many chunks as the poll before
+	return applications.DecodeCtlIfOut(bufio.NewReaderSize(f, 1<<16),
+		len(c.ep.EPInfo.NISDChunk))
 }
 
 // Makes a 'unique' filename for the command and adds it to the map
@@ -436,16 +455,14 @@ func (ep *NcsiEP) Complete(cmdUuid uuid.UUID, output *[]byte) error {
 	case applications.NISDInfoOp:
 		ep.Log(xlog.DEBUG, "op=%d", c.op)
 
-		var err error
-		var ctlifout applications.CtlIfOut
-		if err = json.Unmarshal(c.getOutJSON(), &ctlifout); err != nil {
-			if ute, ok := err.(*json.UnmarshalTypeError); ok {
+		ctlifout, err := c.decodeOutfile()
+		if err != nil {
+			var ute *json.UnmarshalTypeError
+			if errors.As(err, &ute) {
 				xlog.Errorf("UnmarshalTypeError %v - %v - %v\n",
 					ute.Value, ute.Type, ute.Offset)
 			} else {
 				xlog.Errorf("Other error: %s\n", err)
-				xlog.Errorf("Contents: %s\n",
-					string(c.getOutJSON()))
 			}
 			return err
 		}
